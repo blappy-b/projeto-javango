@@ -96,7 +96,7 @@ export async function GET(req) {
       .select(`
         id,
         guest_name,
-        cpf,
+        user_id,
         status,
         validated_at,
         event_id,
@@ -114,9 +114,25 @@ export async function GET(req) {
     }
 
     // Search by name OR CPF
+    // O CPF fica no perfil do comprador (profiles.cpf), não no ticket.
     if (isLikelyCpf) {
-      // If it looks like a CPF (digits only), search CPF field
-      query = query.ilike("cpf", `%${cleanSearch}%`);
+      const { data: matchingProfiles, error: profilesError } = await supabaseAdmin
+        .from("profiles")
+        .select("id")
+        .ilike("cpf", `%${cleanSearch}%`)
+        .limit(50);
+
+      if (profilesError) {
+        console.error("Profiles search error:", profilesError);
+        throw profilesError;
+      }
+
+      const userIds = (matchingProfiles || []).map((p) => p.id);
+      if (userIds.length === 0) {
+        return NextResponse.json({ success: true, tickets: [], count: 0 });
+      }
+
+      query = query.in("user_id", userIds);
     } else {
       // Otherwise search by name
       query = query.ilike("guest_name", `%${search}%`);
@@ -129,11 +145,22 @@ export async function GET(req) {
       throw error;
     }
 
+    // Busca o CPF dos compradores para exibir (mascarado no frontend)
+    const ticketUserIds = [...new Set(tickets.map((t) => t.user_id).filter(Boolean))];
+    let cpfByUser = new Map();
+    if (ticketUserIds.length > 0) {
+      const { data: owners } = await supabaseAdmin
+        .from("profiles")
+        .select("id, cpf")
+        .in("id", ticketUserIds);
+      cpfByUser = new Map((owners || []).map((p) => [p.id, p.cpf]));
+    }
+
     // Format response (mask CPF for privacy)
     const formattedTickets = tickets.map((ticket) => ({
       id: ticket.id,
       guest_name: ticket.guest_name || "Sem nome",
-      cpf: ticket.cpf, // Will be masked on frontend
+      cpf: cpfByUser.get(ticket.user_id) || null, // Will be masked on frontend
       status: ticket.status,
       event_id: ticket.event_id,
       event_title: ticket.events?.title,
